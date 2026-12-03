@@ -1,0 +1,54 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --primary: 214 54% 40.2%;
+    --primary-foreground: 0 0% 100%;
+    --font-main: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Noto Sans KR", sans-serif;
+  }
+
+  html,
+  body,
+  #root {
+    background: transparent !important;
+    background-color: transparent !important;
+    overflow: hidden !important;
+    font-family: var(--font-main);
+    word-break: keep-all;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .widget-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .widget-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 위젯 카드 크기는 그대로 유지하면서 내부 글자 크기만 비율 조절 */
+  .widget-font-scaled .text-\[9px\]  { font-size: calc(9px * var(--wf-scale, 1)) !important; }
+  .widget-font-scaled .text-\[10px\] { font-size: calc(10px * var(--wf-scale, 1)) !important; }
+  .widget-font-scaled .text-\[11px\] { font-size: calc(11px * var(--wf-scale, 1)) !important; }
+  .widget-font-scaled .text-xs       { font-size: calc(0.75rem * var(--wf-scale, 1)) !important; }
+  .widget-font-scaled .text-sm       { font-size: calc(0.875rem * var(--wf-scale, 1)) !important; }
+  .widget-font-scaled .text-base     { font-size: calc(1rem * var(--wf-scale, 1)) !important; }
+  .widget-font-scaled .text-lg       { font-size: calc(1.125rem * var(--wf-scale, 1)) !important; }
+  .widget-font-scaled .text-2xl      { font-size: calc(1.5rem * var(--wf-scale, 1)) !important; }
+  .widget-font-scaled .text-3xl      { font-size: calc(1.875rem * var(--wf-scale, 1)) !important; }
+
+  @keyframes widget-marquee {
+    0% { transform: translateX(100%); }
+    100% { transform: translateX(-100%); }
+  }
+  .animate-widget-marquee {
+    display: inline-block;
+    white-space: nowrap;
+    animation: widget-marquee 18s linear infinite;
+  }
+  .animate-widget-marquee:hover {
+    animation-play-state: paused;
+  }
+}
