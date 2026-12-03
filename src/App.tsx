@@ -51,6 +51,7 @@ import {
   Check,
   Download,
   Upload,
+  RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -157,6 +158,18 @@ export default function App() {
   const [editingBanner, setEditingBanner] = useState(false);
   const [bannerDraft, setBannerDraft] = useState("");
   const [bannerIdx, setBannerIdx] = useState(0);
+  const [appVersion, setAppVersion] = useState("1.0.1");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [downloadPercent, setDownloadPercent] = useState(0);
+  const [updateInfo, setUpdateInfo] = useState<{
+    latestVersion: string;
+    currentVersion: string;
+    releaseNotes: string;
+    downloadUrl: string;
+    fileName: string;
+    releaseUrl: string;
+  } | null>(null);
 
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const lastIgnoreRef = useRef<boolean | null>(null);
@@ -181,7 +194,7 @@ export default function App() {
       lastIgnoreRef.current = ignore;
       void electronAPI.setDashboardIgnoreMouse(ignore);
     };
-    if (modalTab !== "none" || appearance.bgMode !== "transparent") {
+    if (modalTab !== "none" || updateInfo !== null || appearance.bgMode !== "transparent") {
       applyIgnore(false);
       return;
     }
@@ -195,7 +208,7 @@ export default function App() {
     };
     window.addEventListener("mousemove", onMove);
     return () => window.removeEventListener("mousemove", onMove);
-  }, [electronAPI, modalTab, appearance.bgMode]);
+  }, [electronAPI, modalTab, updateInfo, appearance.bgMode]);
 
   useEffect(() => {
     const onNeis = () => setNeisConfig(loadNeisConfig());
@@ -224,6 +237,74 @@ export default function App() {
         if (res?.activeDisplayId !== undefined) setActiveDisplayId(res.activeDisplayId);
       });
     }
+    if (electronAPI?.getAppVersion) {
+      void electronAPI.getAppVersion().then((v: string) => {
+        if (v) setAppVersion(v);
+      });
+    }
+  }, [electronAPI]);
+
+  const handleCheckUpdate = async (silent = false) => {
+    if (!electronAPI?.checkForUpdates) {
+      if (!silent) toast.info("업데이트 확인은 설치된 데스크톱 앱에서 동작합니다.");
+      return;
+    }
+    setCheckingUpdate(true);
+    try {
+      const res = await electronAPI.checkForUpdates();
+      if (!res?.ok) {
+        if (!silent) toast.error(res?.error || "업데이트 확인에 실패했습니다.");
+        return;
+      }
+      if (res.hasUpdate) {
+        setUpdateInfo({
+          latestVersion: res.latestVersion,
+          currentVersion: res.currentVersion,
+          releaseNotes: res.releaseNotes || "",
+          downloadUrl: res.downloadUrl || "",
+          fileName: res.fileName || "",
+          releaseUrl: res.releaseUrl || "",
+        });
+      } else if (!silent) {
+        toast.success(`현재 최신 버전(v${res.currentVersion})을 사용 중입니다.`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleStartUpdate = async () => {
+    if (!updateInfo || !electronAPI?.downloadAndRunUpdate) return;
+    setDownloadingUpdate(true);
+    setDownloadPercent(0);
+    try {
+      const res = await electronAPI.downloadAndRunUpdate({
+        downloadUrl: updateInfo.downloadUrl,
+        fileName: updateInfo.fileName,
+        releaseUrl: updateInfo.releaseUrl,
+      });
+      if (res?.openedBrowser) {
+        toast.info("다운로드 페이지를 브라우저로 열었습니다.");
+        setUpdateInfo(null);
+      } else if (res?.launched) {
+        toast.success("새 버전 설치 프로그램을 실행합니다.");
+      }
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  };
+
+  // 실행 5초 후 자동 업데이트 확인 (새 버전이 있을 때만 선택 팝업 표시) & 트레이 메뉴 이벤트 수신
+  useEffect(() => {
+    if (!electronAPI?.checkForUpdates) return;
+    const timer = window.setTimeout(() => void handleCheckUpdate(true), 5000);
+    const offProgress = electronAPI.onUpdateProgress?.((pct: number) => setDownloadPercent(pct));
+    const offTrigger = electronAPI.onTriggerUpdateCheck?.(() => void handleCheckUpdate(false));
+    return () => {
+      window.clearTimeout(timer);
+      offProgress?.();
+      offTrigger?.();
+    };
   }, [electronAPI]);
 
   const enabledWidgets = useMemo(() => layout.filter((w) => w.enabled), [layout]);
@@ -878,9 +959,97 @@ export default function App() {
                       {autoLaunch ? "켜짐" : "꺼짐"}
                     </button>
                   </div>
+
+                  <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+                    <div className="text-slate-700 font-medium">
+                      버전 정보 <span className="font-mono text-primary ml-1">v{appVersion}</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={checkingUpdate}
+                      onClick={() => void handleCheckUpdate(false)}
+                      className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin text-primary" : ""}`} />
+                      {checkingUpdate ? "확인 중..." : "업데이트 확인"}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 새 버전 업데이트 선택 팝업 */}
+      {updateInfo && (
+        <div
+          data-widget-interactive="true"
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-primary flex items-center gap-1">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  새 버전 업데이트 안내
+                </div>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 mt-1">
+                  티처 데스크 v{updateInfo.latestVersion} 출시!
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  현재 v{updateInfo.currentVersion} → 최신 v{updateInfo.latestVersion}
+                </p>
+              </div>
+              {!downloadingUpdate && (
+                <button
+                  type="button"
+                  onClick={() => setUpdateInfo(null)}
+                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {updateInfo.releaseNotes && (
+              <div className="max-h-32 overflow-y-auto widget-scroll rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-700 p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap">
+                {updateInfo.releaseNotes}
+              </div>
+            )}
+
+            {downloadingUpdate ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-medium text-slate-700">
+                  <span>설치 파일 다운로드 중...</span>
+                  <span className="font-mono text-primary">{downloadPercent}%</span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full bg-primary transition-all"
+                    style={{ width: `${downloadPercent}%` }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleStartUpdate()}
+                  className="flex-1 h-9 rounded-xl bg-primary text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-90"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  지금 업데이트
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUpdateInfo(null)}
+                  className="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50"
+                >
+                  나중에
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

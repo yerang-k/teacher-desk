@@ -1,7 +1,7 @@
 {
   "name": "teacher-desk",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "티처 데스크 (Teacher Desk) — 선생님을 위한 투명 바탕화면 위젯 대시보드",
   "author": "Teacher Desk",
   "main": "electron/main.cjs",

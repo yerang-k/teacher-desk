@@ -11,6 +11,114 @@ const {
 } = require("electron");
 const path = require("path");
 const fs = require("fs");
+const https = require("https");
+
+const GITHUB_REPO = "yerang-k/teacher-desk";
+
+function compareSemver(a, b) {
+  const pa = String(a || "0.0.0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0.0.0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
+function fetchJsonHttps(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      { headers: { "User-Agent": "Teacher-Desk-Updater", Accept: "application/vnd.github+json" } },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          resolve(fetchJsonHttps(res.headers.location));
+          return;
+        }
+        let body = "";
+        res.on("data", (c) => (body += c));
+        res.on("end", () => {
+          if (res.statusCode !== 200) {
+            reject(new Error(`GitHub 응답 오류 (${res.statusCode})`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(body));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on("error", reject);
+    req.setTimeout(10000, () => {
+      req.destroy(new Error("업데이트 확인 시간 초과"));
+    });
+  });
+}
+
+function downloadFileWithProgress(url, destPath, onProgress) {
+  return new Promise((resolve, reject) => {
+    const doGet = (targetUrl, depth = 0) => {
+      if (depth > 5) {
+        reject(new Error("리다이렉트가 너무 많습니다."));
+        return;
+      }
+      const req = https.get(
+        targetUrl,
+        { headers: { "User-Agent": "Teacher-Desk-Updater" } },
+        (res) => {
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            res.resume();
+            doGet(res.headers.location, depth + 1);
+            return;
+          }
+          if (res.statusCode !== 200) {
+            reject(new Error(`다운로드 실패 (${res.statusCode})`));
+            return;
+          }
+          const total = parseInt(res.headers["content-length"] || "0", 10);
+          let received = 0;
+          const file = fs.createWriteStream(destPath);
+          res.on("data", (chunk) => {
+            received += chunk.length;
+            if (total > 0 && onProgress) {
+              onProgress(Math.min(100, Math.round((received / total) * 100)));
+            }
+          });
+          res.pipe(file);
+          file.on("finish", () => {
+            file.close(() => resolve(destPath));
+          });
+          file.on("error", (err) => {
+            fs.unlink(destPath, () => reject(err));
+          });
+        }
+      );
+      req.on("error", reject);
+    };
+    doGet(url);
+  });
+}
+
+async function checkLatestRelease() {
+  const currentVersion = app.getVersion();
+  const rel = await fetchJsonHttps(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`);
+  const latestVersion = String(rel.tag_name || "").replace(/^v/i, "");
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const setupAsset =
+    assets.find((a) => /setup.*\.exe$/i.test(a.name || "")) ||
+    assets.find((a) => /\.exe$/i.test(a.name || ""));
+  return {
+    hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+    currentVersion,
+    latestVersion: latestVersion || currentVersion,
+    releaseNotes: String(rel.body || "").trim(),
+    downloadUrl: setupAsset ? setupAsset.browser_download_url : "",
+    fileName: setupAsset ? setupAsset.name : `TeacherDesk-Setup-${latestVersion}.exe`,
+    releaseUrl: rel.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`,
+  };
+}
 
 let dashboardWindow = null;
 let tray = null;
@@ -290,6 +398,16 @@ function buildTrayMenu() {
         }
       },
     },
+    {
+      label: "🔍 업데이트 확인",
+      click: async () => {
+        if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+          dashboardWindow.show();
+          dashboardWindow.moveTop();
+          dashboardWindow.webContents.send("trigger-update-check");
+        }
+      },
+    },
     { type: "separator" },
     {
       label: "🚀 Windows 시작 시 자동 실행",
@@ -379,6 +497,57 @@ ipcMain.handle("set-auto-launch", (_e, enabled) => {
   const result = setAutoLaunchEnabled(enabled);
   if (tray) tray.setContextMenu(buildTrayMenu());
   return result;
+});
+
+ipcMain.handle("get-app-version", () => app.getVersion());
+
+ipcMain.handle("check-for-updates", async () => {
+  try {
+    return { ok: true, ...(await checkLatestRelease()) };
+  } catch (err) {
+    return {
+      ok: false,
+      currentVersion: app.getVersion(),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+});
+
+ipcMain.handle("download-and-run-update", async (_e, payload) => {
+  const downloadUrl = payload && payload.downloadUrl;
+  const fileName = (payload && payload.fileName) || "TeacherDesk-Update.exe";
+  const releaseUrl = (payload && payload.releaseUrl) || `https://github.com/${GITHUB_REPO}/releases/latest`;
+  if (!downloadUrl) {
+    await shell.openExternal(releaseUrl);
+    return { ok: true, openedBrowser: true };
+  }
+  try {
+    const safeName = path.basename(fileName).replace(/[<>:"/\\|?*]/g, "_");
+    const dest = path.join(app.getPath("temp"), safeName);
+    await downloadFileWithProgress(downloadUrl, dest, (percent) => {
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+        dashboardWindow.webContents.send("update-download-progress", percent);
+      }
+    });
+    const openErr = await shell.openPath(dest);
+    if (openErr) {
+      await shell.openExternal(releaseUrl);
+      return { ok: true, openedBrowser: true };
+    }
+    // 설치 프로그램이 실행되면 기존 앱을 종료해 덮어쓰기가 깔끔하게 진행되도록 함
+    setTimeout(() => {
+      isQuitting = true;
+      app.quit();
+    }, 900);
+    return { ok: true, launched: true };
+  } catch (err) {
+    await shell.openExternal(releaseUrl);
+    return {
+      ok: false,
+      openedBrowser: true,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 });
 
 ipcMain.handle("show-routine-notification", (_e, payload) => {
